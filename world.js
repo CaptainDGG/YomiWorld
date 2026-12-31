@@ -4126,7 +4126,14 @@ main>.tools .tabs button{font-size:11px}
       document.body.append(d);
       const $v = (s) => d.querySelector(s), disc = $v(".vinDisc");
       const portable = !!window.YomiEdition?.portable;
-      const tracks = portable ? [] : v3Tracks;
+      const soundtrack = window.YomiEdition?.soundtrack;
+      const tracks = soundtrack ? v3Tracks.map((track, index2) => ({ ...track, index: index2 })) : portable ? [] : v3Tracks;
+      const prepare = (track) => soundtrack(track.index).then((url) => {
+        track.url = url;
+      });
+      if (soundtrack && !site.silent) prepare(tracks[0]).catch(() => {
+      });
+      let currentTrack, operation = 0, loading = false, retry = "";
       const picker = document.createElement("input");
       if (portable) {
         picker.type = "file";
@@ -4141,7 +4148,7 @@ main>.tools .tabs button{font-size:11px}
           if (!picker.files.length) return;
           a.pause();
           a.removeAttribute("src");
-          for (const track of tracks) URL.revokeObjectURL(track.url);
+          for (const track of tracks) if (track.index == null && track.url) URL.revokeObjectURL(track.url);
           tracks.length = 0;
           for (const file of picker.files) tracks.push({ title: file.name.replace(/\.[^.]+$/, ""), by: "本机音乐", url: URL.createObjectURL(file) });
           picker.value = "";
@@ -4151,12 +4158,14 @@ main>.tools .tabs button{font-size:11px}
       let anchored = false, n = 0, pointer, dragged = false, requested = false, playing = false;
       function display() {
         const track = tracks[n] || { title: "选择本机音乐", by: "" }, mini = d.classList.contains("mini");
-        disc.title = track.by ? track.title + " · " + track.by : track.title;
-        disc.setAttribute("aria-label", mini ? "展开唱片" : (playing ? "暂停 " : "播放 ") + track.title);
+        disc.title = retry || (track.by ? track.title + " · " + track.by : track.title);
+        d.classList.toggle("needsPlay", !!retry);
+        d.setAttribute("aria-busy", String(loading));
+        disc.setAttribute("aria-label", retry || (mini ? "展开唱片" : (playing || loading ? "暂停 " : "播放 ") + track.title));
         disc.setAttribute("aria-expanded", String(!mini));
         d.classList.toggle("spins", playing);
-        $v(".vinState").textContent = playing ? "Ⅱ" : "▶";
-        $v(".vinTitle").textContent = track.title;
+        $v(".vinState").textContent = loading ? "…" : playing ? "Ⅱ" : "▶";
+        $v(".vinTitle").textContent = retry || track.title;
         $v(".vinTitle").title = portable ? "选择本机音乐" : track.by;
         if (portable) {
           $v(".vinPrev").hidden = $v(".vinNext").hidden = tracks.length < 2;
@@ -4166,30 +4175,58 @@ main>.tools .tabs button{font-size:11px}
         $v(".grooves i").style.backgroundImage = 'url("' + (v3Photos[n === 0 ? Math.min(12, v3Photos.length - 1) : 0] || avatar) + '")';
         for (const b of d.querySelectorAll(".vinControls button")) b.tabIndex = mini ? -1 : 0;
       }
-      function start(i = n) {
+      async function start(i = n) {
         if (site.silent) return;
+        if (!tracks.length) return picker.click();
         requested = true;
-        if (n !== i || !a.src) {
-          n = (i + tracks.length) % tracks.length;
-          a.src = portable ? tracks[n].url : location.protocol === "file:" ? "./" + encodeURIComponent(v3Tracks[n].file) : "/api/soundtrack/" + n;
-        }
-        a.volume = 0.42;
+        const token = ++operation;
+        n = (i + tracks.length) % tracks.length;
+        const track = tracks[n];
+        if (currentTrack !== track) a.pause();
+        loading = true;
+        playing = false;
+        retry = "";
         display();
-        a.play().catch((err) => {
-          if (err.name === "AbortError") return;
+        try {
+          if (soundtrack && track.index != null && !track.url) await prepare(track);
+          if (token !== operation) return;
+          if (currentTrack !== track || !a.src || a.error) {
+            a.src = track.url || (location.protocol === "file:" ? "./" + encodeURIComponent(track.file) : "/api/soundtrack/" + n);
+            currentTrack = track;
+          }
+          a.volume = 0.42;
+          await a.play();
+          if (token !== operation) return;
+          if (soundtrack && track.index != null && !tracks[1 - n].url) prepare(tracks[1 - n]).catch(() => {
+          });
+        } catch (err) {
+          if (token !== operation) return;
+          loading = false;
           playing = false;
+          retry = err.name === "NotAllowedError" ? "点按唱片播放" : "点按唱片重试";
           display();
-          $v(".vinTitle").textContent = "点击重试";
-          disc.title = "无法播放，请检查本机音乐文件。";
-        });
+        }
+      }
+      function pause() {
+        operation++;
+        loading = false;
+        playing = false;
+        a.pause();
+        display();
       }
       a.onplaying = () => {
-        playing = true;
-        display();
+        if (!a.paused && currentTrack === tracks[n]) {
+          loading = false;
+          playing = true;
+          retry = "";
+          display();
+        }
       };
       a.onpause = () => {
-        playing = false;
-        display();
+        if (a.paused) {
+          playing = false;
+          display();
+        }
       };
       a.onended = () => start(n + 1);
       $v(".vinPrev").onclick = () => start(n - 1);
@@ -4215,9 +4252,13 @@ main>.tools .tabs button{font-size:11px}
       }
       disc.onclick = (ev) => {
         if (ev.detail && dragged) return;
-        if (d.classList.contains("mini")) return resize(false);
-        if (a.paused) start();
-        else a.pause();
+        if (d.classList.contains("mini")) {
+          resize(false);
+          if (retry) start();
+          return;
+        }
+        if (loading || !a.paused) pause();
+        else start();
       };
       $v(".vinShrink").onclick = () => {
         resize(true);
@@ -4254,7 +4295,7 @@ main>.tools .tabs button{font-size:11px}
       display();
       d.hidden = !!site.silent;
       return () => {
-        if (!requested && !portable) start(0);
+        if (!requested && (soundtrack || !portable)) start(0);
       };
     }
     const startRecord = turntable();

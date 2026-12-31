@@ -67,9 +67,17 @@
  }
  watchImages(document)
  edition.watchImages=watchImages
+ // Audio is only requested after unlocking the visitor edition. Retry transient failures.
+ const recordings=new Map()
+ edition.soundtrack=index=>{
+  if(!recordings.has(index))recordings.set(index,get('record-'+index+'.bin')
+   .then(bytes=>URL.createObjectURL(new Blob([bytes],{type:'audio/mpeg'})))
+   .catch(err=>{recordings.delete(index);throw err}))
+  return recordings.get(index)
+ }
  window.YomiEdition=edition
  const script=document.createElement('script')
- script.src='./world.js'
+ script.src='./world.js?v=vinyl1'
  script.onerror=()=>message('页面暂时没有加载完成，请检查网络后重试。',true)
  script.onload=()=>{panel.querySelector('.loader').disabled=panel.classList.contains('done')}
  document.body.append(script)
